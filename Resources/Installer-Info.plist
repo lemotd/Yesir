@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>安装 Yesir</string>
+	<key>CFBundleDisplayName</key>
+	<string>安装 Yesir</string>
+	<key>CFBundleExecutable</key>
+	<string>YesirInstaller</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.yesir.statusbar.installer</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+
+	<!-- 安装器要有窗口和 Dock 图标，所以不能是 LSUIElement -->
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+
+	<!-- 提权安装时会通过 AppleScript 调 do shell script，需要这条描述 -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>用于在需要管理员权限时把 Yesir 安装到「应用程序」文件夹。</string>
+
+	<key>NSHumanReadableCopyright</key>
+	<string>本地工具，不联网、不上传任何数据。</string>
+</dict>
+</plist>
