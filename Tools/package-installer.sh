@@ -296,6 +296,8 @@ do_app() {
     cp "$bin" "$APP_BUNDLE/Contents/MacOS/$APP"
     cp Resources/Info.plist "$APP_BUNDLE/Contents/Info.plist"
     cp "$ICNS" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+    # 设置「关于」页推广位用的其他产品图标
+    cp Resources/FlixLogo.png "$APP_BUNDLE/Contents/Resources/FlixLogo.png"
     stamp_version "$APP_BUNDLE/Contents/Info.plist"
     sign_bundle "$APP_BUNDLE" "$BUNDLE_ID"
     ok "${APP_BUNDLE}（${VERSION}，构建号 ${BUILD}）"

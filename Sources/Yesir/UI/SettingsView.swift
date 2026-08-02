@@ -145,6 +145,7 @@ struct SettingsView: View {
                 case .rules:     rulesPage.padding(18)
                 case .keepAwake: scrollable { keepAwakePage }
                 case .cleaning:  scrollable { cleaningPage }
+                case .about:     scrollable { aboutPage }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -442,6 +443,29 @@ struct SettingsView: View {
             }
         }
     }
+
+    // MARK: - 关于
+
+    private var aboutPage: some View {
+        Group {
+            // 这一页的主角是图标和版本号，不需要再顶一个「关于」标题重复侧边栏
+            AppIdentity()
+
+            // 紧跟在图标下面，读作对 Yesir 的说明。
+            // 放到页尾就会挨着 Flix 的外链，「不联网」显得自相矛盾。
+            Footnote(Bundle.main.appCopyright)
+
+            SettingsCard("我们的其他产品") {
+                ProductPromoRow(
+                    name: "Flix",
+                    tagline: "像聊天一样传文件",
+                    site: "flix.center",
+                    url: "https://flix.center",
+                    logo: "FlixLogo"
+                )
+            }
+        }
+    }
 }
 
 // MARK: - 分类
@@ -451,6 +475,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
     case rules
     case keepAwake
     case cleaning
+    case about
 
     var id: String { rawValue }
 
@@ -460,6 +485,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         case .rules:     return "匹配规则"
         case .keepAwake: return "保持亮屏"
         case .cleaning:  return "清洁键盘"
+        case .about:     return "关于"
         }
     }
 
@@ -469,18 +495,25 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         case .rules:     return "list.bullet.rectangle"
         case .keepAwake: return "sun.max"
         case .cleaning:  return "keyboard"
+        case .about:     return "info.circle"
         }
     }
 
     /// 侧边栏里露出的项。「匹配规则」只服务于「自动同意」，
     /// 只能从那一页下钻进入，不在侧边栏占位。
-    static let sidebarItems: [SettingsTab] = [.autoAllow, .keepAwake, .cleaning]
+    /// 「关于」不是功能，排在最后。
+    static let sidebarItems: [SettingsTab] = [.autoAllow, .keepAwake, .cleaning, .about]
 
     /// 当前页在侧边栏里归属哪一项。子页沿用父项的高亮。
     var sidebarOwner: SettingsTab { self == .rules ? .autoAllow : self }
 
-    /// 「保持亮屏」没有可调项，纯说明页，底栏不必提示保存时机。
-    var hasEditableSettings: Bool { self != .keepAwake }
+    /// 「保持亮屏」「关于」没有可调项，纯展示页，底栏不必提示保存时机。
+    var hasEditableSettings: Bool {
+        switch self {
+        case .keepAwake, .about: return false
+        default:                 return true
+        }
+    }
 }
 
 private enum RuleList: String, CaseIterable, Identifiable {
@@ -559,6 +592,124 @@ private struct DrillDownCard: View {
         )
         .cardSurface()
         .onHover { hovering = $0 }
+    }
+}
+
+/// 「关于」页的主角：图标 + 名称 + 版本号，整块居中，顺带充当这一页的页头。
+private struct AppIdentity: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            AppIconImage(size: 72)
+            VStack(spacing: 3) {
+                Text(Bundle.main.appDisplayName)
+                    .font(.system(size: 17, weight: .semibold))
+                Text(Bundle.main.appVersionDescription)
+                    .font(.system(size: 11.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 22)
+        .cardSurface()
+    }
+}
+
+/// 应用自己的图标。开发时直跑二进制拿不到 .icns，退到占位图形而不是留一块空白。
+private struct AppIconImage: View {
+    let size: CGFloat
+
+    var body: some View {
+        if let icon = Bundle.main.appIconImage {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+                .accessibilityLabel("\(Bundle.main.appDisplayName) 应用图标")
+        } else {
+            Image(systemName: "app.dashed")
+                .font(.system(size: size * 0.55, weight: .light))
+                .foregroundStyle(.secondary)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// 其他产品的推广位。整行可点，跳浏览器打开官网。
+private struct ProductPromoRow: View {
+    let name: String
+    let tagline: String
+    let site: String
+    let url: String
+    let logo: String
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 11) {
+                logoTile
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(tagline)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 3) {
+                    Text(site)
+                        .font(.system(size: 11))
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(hovering ? Color.accentColor : Color.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("在浏览器中打开 \(site)")
+        .accessibilityLabel("\(name)：\(tagline)，打开官网 \(site)")
+    }
+
+    /// 白底圆角磁贴。产品 logo 是透明背景的深色图形，直接放在卡片上，
+    /// 深色模式里深色部分会糊在背景里看不见，所以垫一层固定白底。
+    private var logoTile: some View {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .fill(Color.white)
+            .frame(width: 38, height: 38)
+            .overlay {
+                if let image = Bundle.main.image(forResource: logo) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .padding(7)
+                } else {
+                    // 开发时直跑二进制拿不到资源，退到符号占位
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+            )
+            .accessibilityHidden(true)
+    }
+
+    private func open() {
+        guard let target = URL(string: url) else { return }
+        NSWorkspace.shared.open(target)
     }
 }
 
@@ -897,6 +1048,42 @@ private struct CardDivider: View {
             .fill(Color.primary.opacity(0.07))
             .frame(height: 1)
             .padding(.vertical, 1)
+    }
+}
+
+// MARK: - 应用信息
+
+private extension Bundle {
+
+    var appDisplayName: String {
+        (infoDictionary?["CFBundleDisplayName"] as? String)
+            ?? (infoDictionary?["CFBundleName"] as? String)
+            ?? "Yesir"
+    }
+
+    /// 「版本 1.0.0（构建 3）」。构建号缺失或与版本号相同时就不重复展示。
+    var appVersionDescription: String {
+        let short = infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        guard let build = infoDictionary?["CFBundleVersion"] as? String,
+              !build.isEmpty, build != short
+        else {
+            return "版本 \(short)"
+        }
+        return "版本 \(short)（构建 \(build)）"
+    }
+
+    var appCopyright: String {
+        (infoDictionary?["NSHumanReadableCopyright"] as? String)
+            ?? "本地工具，不联网、不上传任何数据。"
+    }
+
+    /// 打好包的 .app 里有 AppIcon.icns；开发时直跑二进制没有，退回系统给的应用图标。
+    var appIconImage: NSImage? {
+        if let iconURL = url(forResource: "AppIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: iconURL) {
+            return image
+        }
+        return NSApp?.applicationIconImage
     }
 }
 
