@@ -1,0 +1,50 @@
+[package]
+name = "yesir-awake"
+version = "0.1.0"
+edition = "2021"
+description = "Keep Windows display awake (Yesir 的 Windows 版，只做保持亮屏)"
+# 关闭自动 bin 发现，两个 bin 都用显式 [[bin]] 声明。
+autobins = false
+
+[features]
+default = []
+# YesirInstaller 需要 YESIR_PAYLOAD 环境变量在编译期指向 payload exe，
+# 不方便直接被 `cargo build` 无参数触发，因此挂在这个 feature 后面。
+# 打包用 pack.ps1 会自动启用。
+installer = []
+
+[[bin]]
+name = "YesirAwake"
+path = "src/main.rs"
+
+[[bin]]
+name = "YesirUninstaller"
+path = "src/bin/YesirUninstaller.rs"
+
+[[bin]]
+name = "YesirInstaller"
+path = "src/bin/YesirInstaller.rs"
+required-features = ["installer"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Power",
+    "Win32_System_LibraryLoader",
+    # WNDCLASSW.hbrBackground 是 HBRUSH（GDI 类型），windows-sys 0.59
+    # 把 RegisterClassW / WNDCLASSW 门在 Win32_Graphics_Gdi feature 之后。
+    "Win32_Graphics_Gdi",
+    # 开机自启 + 卸载注册项：写入 HKCU\...\Run 和 HKCU\...\Uninstall\...。
+    "Win32_System_Registry",
+    # RegCreateKeyExW 的签名引用 SECURITY_ATTRIBUTES，因此挂在这个 feature 之后。
+    "Win32_Security",
+] }

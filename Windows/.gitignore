@@ -1,0 +1,8 @@
+# Cargo 编译产物
+/target/
+
+# 打包脚本产生的临时日志
+pack.out
+build.out
+buildinst.out
+build.log
