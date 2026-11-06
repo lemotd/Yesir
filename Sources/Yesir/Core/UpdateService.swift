@@ -21,8 +21,16 @@ final class UpdateService: ObservableObject {
     /// 公开的发布仓库，只放 dmg 和 zip，不放源码。
     static let releaseRepo = "lemotd/Yesir-releases"
     static let releasesPage = "https://github.com/\(releaseRepo)/releases/latest"
-    private static let latestReleaseAPI =
-        "https://api.github.com/repos/\(releaseRepo)/releases/latest"
+
+    /// 查的是发布仓库里一份静态的 latest.json，不是 GitHub 的 Release 接口。
+    ///
+    /// 为什么不用 api.github.com：匿名请求是 60 次/小时，而且按出口 IP 算。
+    /// 办公网里一堆人共用一个出口，额度被别的工具用光之后我们这一轮就查不到了
+    /// ——自升级会变成时灵时不灵。raw 这条是 CDN，不受那个额度限制。
+    ///
+    /// 代价是 CDN 有大约 5 分钟缓存，刚发的版本不会立刻被看到，这对更新无所谓。
+    private static let latestManifestURL =
+        "https://raw.githubusercontent.com/\(releaseRepo)/main/latest.json"
 
     /// 整条链路的安全锚点：更新包必须由这张 Developer ID 证书签出来、bundle id 也得对上，
     /// 才允许装。下载地址被劫持、仓库被人塞了别的包，都会在这一步被拦住。
@@ -108,6 +116,7 @@ final class UpdateService: ObservableObject {
         case .idle, .upToDate:
             return lastCheckDescription
         case .found(let release):
+            guard release.byteCount > 0 else { return "当前 \(currentVersion)" }
             let size = ByteCountFormatter.string(fromByteCount: release.byteCount, countStyle: .file)
             return "当前 \(currentVersion) · 安装包 \(size)"
         case .installing:
@@ -184,15 +193,15 @@ final class UpdateService: ObservableObject {
 
     private func check(manual: Bool) {
         guard !isBusy else { return }
-        guard let url = URL(string: Self.latestReleaseAPI) else { return }
+        guard let url = URL(string: Self.latestManifestURL) else { return }
 
         setPhase(.checking)
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        // GitHub 要求请求带 User-Agent。只写应用名：版本号、机型、机器标识一个都不发。
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        // 只写应用名：版本号、机型、机器标识一个都不发。
         request.setValue("Yesir", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
@@ -207,8 +216,8 @@ final class UpdateService: ObservableObject {
                 self.endCheck(manual: manual, failure: Self.describe(statusCode: http.statusCode))
                 return
             }
-            guard let data, let release = Self.parseLatestRelease(data) else {
-                self.endCheck(manual: manual, failure: "读不懂 GitHub 返回的内容")
+            guard let data, let release = Self.parseManifest(data) else {
+                self.endCheck(manual: manual, failure: "读不懂发布仓库里的 latest.json")
                 return
             }
             guard Self.version(release.version, isNewerThan: self.currentVersion) else {
@@ -241,43 +250,38 @@ final class UpdateService: ObservableObject {
 
     // MARK: - 解析
 
-    private struct APIRelease: Decodable {
-        let tagName: String
-        let body: String?
-        let draft: Bool?
-        let prerelease: Bool?
-        let assets: [Asset]
-
-        struct Asset: Decodable {
-            let name: String
-            let size: Int64
-            let browserDownloadUrl: URL
-        }
+    /// 发布仓库根目录那份 latest.json，由 `make publish` 生成。
+    /// 下载地址直接写在里面，不再去猜 Release 的资产名。
+    private struct Manifest: Decodable {
+        let version: String
+        let url: URL
+        let size: Int64?
+        let notes: String?
     }
 
-    private static func parseLatestRelease(_ data: Data) -> Release? {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        guard let payload = try? decoder.decode(APIRelease.self, from: data) else { return nil }
-        if payload.draft == true || payload.prerelease == true { return nil }
+    private static func parseManifest(_ data: Data) -> Release? {
+        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data) else { return nil }
 
-        // tag 允许写成 v1.6.0，比较版本号时只认数字段
-        let version = payload.tagName.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+        let version = manifest.version.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
         guard !version.isEmpty else { return nil }
 
-        // 自升级只认 zip：里面是 Yesir.app 本体，解开就能用。dmg 是给新用户首次安装的，
-        // 里面套着图形安装器，要挂载、要用户点，不适合拿来做静默替换。
-        let preferred = "\(appName)-\(version).zip"
-        let asset = payload.assets.first { $0.name == preferred }
-            ?? payload.assets.first { $0.name.hasPrefix(appName) && $0.name.hasSuffix(".zip") }
-        guard let asset else { return nil }
+        // 下载地址必须还在 GitHub 上。真正挡住"装进来一个别人的包"的是后面的验签，
+        // 这一步只是别让 latest.json 有本事把 Yesir 变成一个任意地址的下载器。
+        guard isTrustedDownload(manifest.url) else { return nil }
 
         return Release(
             version: version,
-            notes: (payload.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-            downloadURL: asset.browserDownloadUrl,
-            byteCount: asset.size
+            notes: (manifest.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            downloadURL: manifest.url,
+            byteCount: manifest.size ?? 0
         )
+    }
+
+    private static func isTrustedDownload(_ url: URL) -> Bool {
+        guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        return host == "github.com"
+            || host.hasSuffix(".github.com")
+            || host.hasSuffix(".githubusercontent.com")
     }
 
     /// 三段式版本号比较，段数不等时短的那个按 0 补齐（1.6 == 1.6.0）。

@@ -619,22 +619,83 @@ do_publish() {
     else
         step "创建 Release ${tag}（${RELEASE_REPO}）"
         local args=(--repo "$RELEASE_REPO" --title "$APP $VERSION")
-        # Release 正文就是用户在设置「关于」页里看到的更新说明，
-        # 所以这份文案值得单独放一个文件，而不是临时现编一句。
+        # Release 正文和 latest.json 里的 notes 是同一份文案，也就是用户在设置
+        # 「关于」页里看到的更新说明，所以单独放一个文件，不临时现编。
         if [ -f "$notes_file" ]; then
             args+=(--notes-file "$notes_file")
             info "更新说明取自 $notes_file"
         else
             args+=(--notes "Yesir $VERSION")
             warn "没有 ${notes_file}，Release 正文只会写一行版本号。"
-            warn "用户在设置「关于」页里看到的更新说明就是这段正文，建议补上。"
+            warn "用户在设置「关于」页里看到的更新说明就是这段文案，建议补上。"
         fi
         gh release create "$tag" "$UPDATE_ZIP" "$DMG" "${args[@]}"
     fi
 
+    publish_manifest "$tag" "$notes_file"
+
     ok "https://github.com/$RELEASE_REPO/releases/tag/$tag"
     info "老版本的用户看不到这次更新：自升级是从这一版开始才有的，"
     info "他们还得手动装一次带自升级的版本，之后才能在应用里升。"
+}
+
+# 写发布仓库根目录的 latest.json —— 应用里查的就是它，不是 GitHub 的 Release 接口。
+#
+# 为什么不让客户端查 api.github.com：匿名请求 60 次/小时且按出口 IP 算，办公网里
+# 共用一个出口，额度被别的工具用光之后自升级就时灵时不灵。raw.githubusercontent.com
+# 是 CDN，不受那个额度限制，代价是有大约 5 分钟缓存。
+#
+# 写文件走 gh api 的 contents 接口，不用把发布仓库 clone 下来。
+publish_manifest() {
+    local tag="$1" notes_file="$2"
+    command -v python3 >/dev/null 2>&1 \
+        || die "缺少 python3（用来生成 latest.json 的 JSON 转义）"
+
+    step "更新 latest.json"
+
+    # 从 Release 读回资产的真实地址和体积，而不是自己拼 URL：
+    # 拼错了客户端那头就是下载 404，而这一步读回来的一定是实际传上去的那个。
+    local asset_name="$APP-$VERSION.zip"
+    local asset_json
+    asset_json="$(gh release view "$tag" --repo "$RELEASE_REPO" \
+        --json assets --jq ".assets[] | select(.name == \"$asset_name\")")"
+    [ -n "$asset_json" ] || die "Release $tag 里找不到资产 $asset_name"
+
+    local asset_url asset_size
+    asset_url="$(printf '%s' "$asset_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')"
+    asset_size="$(printf '%s' "$asset_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["size"])')"
+    info "${asset_name}　$asset_size 字节"
+
+    local notes=""
+    [ -f "$notes_file" ] && notes="$(cat "$notes_file")"
+
+    # 值全部走环境变量传给 python，不拼进代码里：文案里有引号、反斜杠都不会出事
+    local manifest
+    manifest="$(MF_VERSION="$VERSION" MF_URL="$asset_url" MF_SIZE="$asset_size" \
+        MF_NOTES="$notes" python3 -c '
+import json, os
+print(json.dumps({
+    "version": os.environ["MF_VERSION"],
+    "url": os.environ["MF_URL"],
+    "size": int(os.environ["MF_SIZE"]),
+    "notes": os.environ["MF_NOTES"],
+}, ensure_ascii=False, indent=2))
+')"
+
+    local encoded sha
+    encoded="$(printf '%s\n' "$manifest" | base64 | tr -d '\n')"
+    # 已存在就得带上旧 blob 的 sha，contents 接口才肯覆盖
+    sha="$(gh api "repos/$RELEASE_REPO/contents/latest.json" --jq .sha 2>/dev/null || true)"
+
+    local args=(--method PUT "repos/$RELEASE_REPO/contents/latest.json"
+                -f "message=发布 $VERSION" -f "content=$encoded")
+    if [ -n "$sha" ]; then
+        args+=(-f "sha=$sha")
+    fi
+    gh api "${args[@]}" >/dev/null
+
+    ok "https://raw.githubusercontent.com/$RELEASE_REPO/main/latest.json"
+    info "CDN 有约 5 分钟缓存，刚发完客户端不会立刻看到新版本"
 }
 
 # ---------------------------------------------------------------- 报告

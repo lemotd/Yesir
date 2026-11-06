@@ -13,7 +13,7 @@ macOS 状态栏小工具，只做三件事：
 从源码构建出图形安装器，双击装到「应用程序」：
 
 ```bash
-make dmg          # 得到 dist/Yesir-1.5.0.dmg，里面是「安装 Yesir.app」
+make dmg          # 得到 dist/Yesir-1.6.0.dmg，里面是「安装 Yesir.app」
 ```
 
 或者本机开发直接用：
@@ -116,7 +116,17 @@ make run          # 构建 + 装到 /Applications + 启动
 
 替换是原地做的：路径不变、签名身份也没变，所以辅助功能和屏幕录制的授权都还在，升级完不用重新授权。替换本身交给一个临时脚本：它先等 Yesir 退出，把旧版本改名成备份，新版本落地成功才删备份，中途失败就把备份挪回去 —— 最坏的结果是停在旧版本，不会让人没了应用。装在当前账号不可写的位置时会要一次管理员授权。
 
-更新从公开仓库 `lemotd/Yesir-releases` 取，那里只放打好的 dmg 和 zip，源码仓库仍然不公开。为什么不直接查源码仓库：私有仓库的 Release 资产必须带 token 才能下载，而 token 放进客户端等于把仓库读权限发出去。
+更新从公开仓库 `lemotd/Yesir-releases` 取，那里只放打好的 dmg、zip 和一份 `latest.json`，源码仓库仍然不公开。为什么不直接查源码仓库：私有仓库的 Release 资产必须带 token 才能下载，而 token 放进客户端等于把仓库读权限发出去。
+
+查的是 `raw.githubusercontent.com` 上那份静态的 `latest.json`，不是 GitHub 的 Release 接口。`api.github.com` 对匿名请求是 60 次/小时、按出口 IP 算，办公网里一堆人共用一个出口，额度被别的工具用光之后这一轮就查不到 —— 自升级会变成时灵时不灵。raw 这条走 CDN，不受那个额度限制，代价是有大约 5 分钟缓存，刚发完的版本不会立刻被看到。
+
+`latest.json` 里只有四个字段，下载地址直接写在里面，客户端不用去猜资产名：
+
+```json
+{ "version": "1.6.0", "url": "https://github.com/.../Yesir-1.6.0.zip", "size": 1430000, "notes": "..." }
+```
+
+`url` 的域名必须还在 GitHub 上，客户端才肯下 —— 真正挡住装错包的是上面那三道验证，这条只是别让 `latest.json` 有本事把 Yesir 变成一个任意地址的下载器。
 
 ## 设置
 
@@ -196,13 +206,15 @@ make publish
 
 上传前会把 zip 解开复验一遍签名、公证票据和 Gatekeeper，没公证的不让发：自升级那头会拒绝安装，发出去等于发了个装不上的更新。
 
-Release 正文就是用户在设置「关于」页里看到的更新说明，写在 `Resources/ReleaseNotes/<版本>.md`，没这个文件就只写一行版本号。
+传完再把发布仓库根目录的 `latest.json` 更新成这一版 —— 应用里查的是它，Release 本身只是放文件的地方。里面的下载地址是从 Release 读回来的真实资产地址，不是拼出来的，拼错了客户端那头就是 404。写文件走 GitHub 的 contents 接口，不用把发布仓库 clone 下来。
 
-需要 `gh`（`brew install gh`，然后 `gh auth login`）。换发布仓库：`make publish RELEASE_REPO=别的/仓库`。
+`Resources/ReleaseNotes/<版本>.md` 是这一版的更新说明，同时当 Release 正文和 `latest.json` 的 `notes`，也就是用户在设置「关于」页里看到的那段。没这个文件就只写一行版本号。
+
+需要 `gh`（`brew install gh`，然后 `gh auth login`）和 `python3`（生成 JSON 用）。换发布仓库：`make publish RELEASE_REPO=别的/仓库`。
 
 ## 隐私
 
-只有一个网络请求：向 `api.github.com` 查发布仓库的最新版本，时机是启动 15 秒后、之后每 6 小时，以及你自己点「检查更新」。请求只带 `User-Agent: Yesir`，不带版本号、机型、设备标识，没有任何形式的统计上报。点了「立即更新」才会再去 GitHub 下载安装包。
+只有一个网络请求：GET `raw.githubusercontent.com/lemotd/Yesir-releases/main/latest.json`，时机是启动 15 秒后、之后每 6 小时，以及你自己点「检查更新」。请求只带 `User-Agent: Yesir`，不带版本号、机型、设备标识，没有任何形式的统计上报。点了「立即更新」才会再去 GitHub 下载安装包。
 
 活动日志只保留在内存里（最近 200 条）并写入 `os_log`，用 Console.app 或 `log show` 能看到，不落地成文件。配置存在 `UserDefaults`。
 
