@@ -19,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         installHotKeyMonitor()
         showFirstRunGuideIfNeeded()
+
+        // 后台静默查有没有新版本。查到了不弹窗，只在面板和设置里点个红点。
+        UpdateService.shared.startBackgroundChecks()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

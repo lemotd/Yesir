@@ -23,7 +23,7 @@ endif
 NOTARY_PROFILE ?= yesir
 
 .PHONY: all help build icon bundle install run stop clean reset-permissions \
-        installer dmg release notary-setup probe
+        installer dmg release publish notary-setup probe
 
 # 判定链探针的源文件。用生产代码本身编译，不是另写一份，
 # 所以探针看到的结果和 Yesir 里跑的完全一致。
@@ -47,6 +47,7 @@ help:
 	@echo "  make installer          生成图形安装器「安装 Yesir.app」（给别人用）"
 	@echo "  make dmg                把安装器打成 dmg 磁盘映像（未公证，自己用）"
 	@echo "  make release            正式分发：打包 + 公证 + 装订票据"
+	@echo "  make publish            把 dist/ 里的产物发到 GitHub Release（应用内更新看它）"
 	@echo "  make notary-setup       存一次公证凭据，只需做一次"
 	@echo "  make stop               退出正在运行的 Yesir"
 	@echo "  make probe APP=dev.kiro 盯住某个应用，看它的按钮为什么点了或没点"
@@ -90,6 +91,11 @@ dmg:
 # 换配置名：make release NOTARY_PROFILE=别的名字
 release:
 	@SIGN_IDENTITY="$(SIGN_IDENTITY)" $(PACKAGE) dmg --notarize $(NOTARY_PROFILE)
+
+# 把 dist/ 里现成的产物发到公开的发布仓库，应用内自升级就是查它。
+# 先 make release，再 make publish。换仓库：make publish RELEASE_REPO=别的/仓库
+publish:
+	@RELEASE_REPO="$(RELEASE_REPO)" SIGN_IDENTITY="$(SIGN_IDENTITY)" $(PACKAGE) publish
 
 # 只需做一次：把 Apple ID 和 App 专用密码存进钥匙串
 notary-setup:

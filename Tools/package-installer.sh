@@ -25,6 +25,15 @@ INSTALLER_BASENAME="安装 Yesir"          # 产物名带空格和中文，所�
 INSTALLER_ID="$BUNDLE_ID.installer"
 CONFIG="release"
 
+# 部署目标。改这里要同步改 Package.swift 的 platforms 和 Info.plist 的
+# LSMinimumSystemVersion，三处必须一致。
+MIN_MACOS="14.0"
+
+# 公开的发布仓库。源码仓库是私有的，而私有仓库的 Release 资产必须带 token 才能
+# 下载，token 不能塞进客户端 —— 所以产物单独发到这个公开仓库，源码照旧不公开。
+# 换仓库：RELEASE_REPO=别的/仓库 sh Tools/package-installer.sh publish
+RELEASE_REPO="${RELEASE_REPO:-lemotd/Yesir-releases}"
+
 # 脚本可以从任意目录调用，路径一律相对仓库根目录
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -33,6 +42,7 @@ DIST="${DIST:-dist}"
 APP_BUNDLE="$DIST/$APP.app"
 INSTALLER_APP="$DIST/$INSTALLER_BASENAME.app"
 ICNS="$DIST/AppIcon.icns"
+APP_ENTITLEMENTS="Resources/Yesir.entitlements"
 INSTALLER_ENTITLEMENTS="Resources/Installer.entitlements"
 
 # ---------------------------------------------------------------- 输出
@@ -56,9 +66,10 @@ usage() {
 
 阶段（不写默认 dmg，也就是走完整条链路）：
   icon         只生成 dist/AppIcon.icns
-  app          编译主程序并打包 dist/Yesir.app
+  app          编译主程序，打包 dist/Yesir.app 和自升级用的 dist/Yesir-<版本>.zip
   installer    再生成图形安装器「安装 Yesir.app」
   dmg          再打成 dist/Yesir-<版本>.dmg（默认）
+  publish      不重新编译，把 dist/ 里现成的 zip 和 dmg 发到 GitHub Release
 
 选项：
   -i, --identity <身份>   代码签名身份，默认由 Tools/detect-signing-identity.sh 自动挑
@@ -75,8 +86,9 @@ usage() {
   -h, --help              显示本帮助
 
 正式分发的完整流程：
-  sh Tools/package-installer.sh --setup-notary      # 第一次，存凭据
-  sh Tools/package-installer.sh dmg --notarize yesir # 以后每次发版
+  sh Tools/package-installer.sh --setup-notary       # 第一次，存凭据
+  sh Tools/package-installer.sh dmg --notarize yesir # 每次发版，打包并公证
+  sh Tools/package-installer.sh publish              # 再发到 GitHub Release
 EOF
 }
 
@@ -100,7 +112,7 @@ need_value() {
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        icon|app|installer|dmg|all) STAGE="$1" ;;
+        icon|app|installer|dmg|all|publish) STAGE="$1" ;;
         -i|--identity)  need_value "$1" "${2:-}"; IDENTITY="$2"; shift ;;
         --adhoc)        IDENTITY="-" ;;
         -v|--version)   need_value "$1" "${2:-}"; VERSION="$2"; shift ;;
@@ -137,6 +149,8 @@ stage_level() {
     case "$1" in
         icon) printf '0' ;; app) printf '1' ;;
         installer) printf '2' ;; dmg) printf '3' ;;
+        # publish 不编译，只上传现成产物，不参与「做到第几步」的比较
+        publish) printf '3' ;;
     esac
 }
 TARGET="$(stage_level "$STAGE")"
@@ -157,6 +171,9 @@ plist_get() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null || true; }
 [ -n "$BUILD" ] || BUILD="1"
 
 DMG="$DIST/$APP-$VERSION.dmg"
+# 自升级的载荷：Yesir.app 本体压成 zip。应用内更新下的是它，不是 dmg ——
+# dmg 里套着图形安装器，要挂载、要用户点，没法静默替换。
+UPDATE_ZIP="$DIST/$APP-$VERSION.zip"
 
 if [ -z "$IDENTITY" ]; then
     IDENTITY="$(sh Tools/detect-signing-identity.sh)"
@@ -257,6 +274,38 @@ stamp_version() {
     plutil -replace CFBundleVersion -string "$BUILD" "$1"
 }
 
+# ---------------------------------------------------------------- 编译
+
+sdk_version() { xcrun --sdk macosx --show-sdk-version; }
+
+# 编译一个产物，并把「链接时用的 SDK 版本」如实写进二进制。
+#
+# SwiftPM 默认把 Package.swift 里的部署目标（macOS 14）同时填进
+# LC_BUILD_VERSION 的 sdk 字段，于是二进制对系统宣称"我是拿 14.0 的 SDK 编的"。
+# 而 macOS 26 之后，系统正是按这个字段决定给不给新设计（Liquid Glass）：
+# 写着 14.0 就一路按旧版 Aqua 渲染，而编译链路一个字都不会提醒你。
+#
+# 这里只纠正 sdk 字段，部署目标仍然是 MIN_MACOS —— 新外观只在 26 以上的系统
+# 出现，macOS 14 / 15 上该怎么画还是怎么画，装得上也跑得动。
+build_product() {
+    local product="$1"
+    swift build -c "$CONFIG" --product "$product" \
+        -Xlinker -platform_version \
+        -Xlinker macos \
+        -Xlinker "$MIN_MACOS" \
+        -Xlinker "$(sdk_version)"
+}
+
+# 上面那件事做错了不会有编译错误，只会让界面悄悄退回旧样式 —— 只能打包时校验。
+assert_sdk_stamp() {
+    local bin="$1" want stamped
+    want="$(sdk_version)"
+    stamped="$(otool -l "$bin" | awk '/LC_BUILD_VERSION/ { f = 1 } f && $1 == "sdk" { print $2; exit }')"
+    [ "$stamped" = "$want" ] \
+        || die "二进制记录的 SDK 是 ${stamped:-空}，应为 $want —— 新版系统的界面样式不会生效"
+    ok "SDK $stamped · 部署目标 macOS $MIN_MACOS"
+}
+
 # ---------------------------------------------------------------- 各阶段
 
 do_clean() {
@@ -282,11 +331,12 @@ do_icon() {
 
 do_app() {
     step "编译 ${APP}（${CONFIG}）"
-    swift build -c "$CONFIG" --product "$APP"
+    build_product "$APP"
     local bin_dir bin
     bin_dir="$(swift build -c "$CONFIG" --show-bin-path)"
     bin="$bin_dir/$APP"
     [ -f "$bin" ] || die "没找到可执行文件：$bin"
+    assert_sdk_stamp "$bin"
 
     do_icon
 
@@ -299,8 +349,25 @@ do_app() {
     # 设置「关于」页推广位用的其他产品图标
     cp Resources/FlixLogo.png "$APP_BUNDLE/Contents/Resources/FlixLogo.png"
     stamp_version "$APP_BUNDLE/Contents/Info.plist"
-    sign_bundle "$APP_BUNDLE" "$BUNDLE_ID"
+
+    # 自升级在目标目录不可写时会用 NSAppleScript 提权替换，强化运行时下那条路
+    # 需要 com.apple.security.automation.apple-events 权限，否则被 TCC 直接拒掉。
+    # 和安装器同理，非强化运行时用不着，所以只在 --hardened / --notarize 时带上。
+    local ent=""
+    if [ "$HARDENED" -eq 1 ] && [ -f "$APP_ENTITLEMENTS" ]; then
+        ent="$APP_ENTITLEMENTS"
+    fi
+    sign_bundle "$APP_BUNDLE" "$BUNDLE_ID" "$ent"
     ok "${APP_BUNDLE}（${VERSION}，构建号 ${BUILD}）"
+}
+
+# 自升级的载荷。必须在主程序公证、装订票据之后再压，压出来的 zip 才自带票据，
+# 用户升级后首次启动不用联网校验。
+do_update_zip() {
+    step "打自升级载荷 $UPDATE_ZIP"
+    rm -f "$UPDATE_ZIP"
+    ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$UPDATE_ZIP"
+    ok "$UPDATE_ZIP"
 }
 
 # 图形安装器：一个独立的 app，把 Yesir.app 压成 Payload.zip 内嵌在自己的
@@ -313,11 +380,12 @@ do_app() {
 # 顺序有讲究：先塞载荷，最后才签名，否则签名不覆盖 Payload.zip。
 do_installer() {
     step "编译安装器 $INSTALLER_PRODUCT"
-    swift build -c "$CONFIG" --product "$INSTALLER_PRODUCT"
+    build_product "$INSTALLER_PRODUCT"
     local bin_dir bin
     bin_dir="$(swift build -c "$CONFIG" --show-bin-path)"
     bin="$bin_dir/$INSTALLER_PRODUCT"
     [ -f "$bin" ] || die "没找到可执行文件：$bin"
+    assert_sdk_stamp "$bin"
 
     step "打包 $INSTALLER_APP"
     rm -rf "$INSTALLER_APP"
@@ -510,6 +578,65 @@ do_notarize_dmg() {
     fi
 }
 
+# ---------------------------------------------------------------- 发布
+
+# 把 dist/ 里现成的产物发到公开的发布仓库，不重新编译也不重新公证：
+# 公证要等 Apple 几分钟，仅仅因为上传失败就重跑一遍不值得。
+#
+# 发两个资产，各有各的用处：
+#   Yesir-<版本>.zip   应用内自升级下载它
+#   Yesir-<版本>.dmg   新用户首次安装下载它
+do_publish() {
+    command -v gh >/dev/null 2>&1 \
+        || die "缺少 gh（brew install gh）。也可以自己去 GitHub 网页上传 dist/ 里的两个产物。"
+    gh auth status >/dev/null 2>&1 || die "gh 还没登录，先跑一次：gh auth login"
+
+    # 变量后面紧跟中文标点时一定要写 ${}：bash 会把标点的首字节当成变量名的一部分，
+    # set -u 下直接报 unbound variable。
+    [ -f "$UPDATE_ZIP" ] || die "找不到 ${UPDATE_ZIP}，先跑 make release"
+    [ -f "$DMG" ] || die "找不到 ${DMG}，先跑 make release"
+
+    # 自升级会校验下载回来的包有没有公证，没公证的发上去等于发了个装不上的更新。
+    step "检查自升级载荷"
+    mktempdir
+    local probe="$MKTEMP_RESULT"
+    ditto -x -k "$UPDATE_ZIP" "$probe"
+    [ -d "$probe/$APP.app" ] || die "$UPDATE_ZIP 里没有 $APP.app"
+    codesign --verify --strict "$probe/$APP.app" || die "载荷里的 $APP.app 签名无效"
+    xcrun stapler validate "$probe/$APP.app" >/dev/null 2>&1 \
+        || die "载荷里的 $APP.app 没有公证票据，自升级会拒绝安装它。先跑 make release。"
+    spctl --assess --type exec "$probe/$APP.app" >/dev/null 2>&1 \
+        || die "载荷里的 $APP.app 过不了 Gatekeeper 评估，先别发出去。"
+    ok "签名、票据、Gatekeeper 都没问题"
+
+    local tag="v$VERSION"
+    local notes_file="Resources/ReleaseNotes/$VERSION.md"
+
+    if gh release view "$tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+        step "Release $tag 已存在，覆盖上传资产"
+        gh release upload "$tag" "$UPDATE_ZIP" "$DMG" \
+            --repo "$RELEASE_REPO" --clobber
+    else
+        step "创建 Release ${tag}（${RELEASE_REPO}）"
+        local args=(--repo "$RELEASE_REPO" --title "$APP $VERSION")
+        # Release 正文就是用户在设置「关于」页里看到的更新说明，
+        # 所以这份文案值得单独放一个文件，而不是临时现编一句。
+        if [ -f "$notes_file" ]; then
+            args+=(--notes-file "$notes_file")
+            info "更新说明取自 $notes_file"
+        else
+            args+=(--notes "Yesir $VERSION")
+            warn "没有 ${notes_file}，Release 正文只会写一行版本号。"
+            warn "用户在设置「关于」页里看到的更新说明就是这段正文，建议补上。"
+        fi
+        gh release create "$tag" "$UPDATE_ZIP" "$DMG" "${args[@]}"
+    fi
+
+    ok "https://github.com/$RELEASE_REPO/releases/tag/$tag"
+    info "老版本的用户看不到这次更新：自升级是从这一版开始才有的，"
+    info "他们还得手动装一次带自升级的版本，之后才能在应用里升。"
+}
+
 # ---------------------------------------------------------------- 报告
 
 show() {
@@ -524,6 +651,7 @@ show() {
 report() {
     step "产物"
     show "$APP_BUNDLE"
+    show "$UPDATE_ZIP"
     if [ "$TARGET" -ge 2 ]; then
         show "$INSTALLER_APP"
     fi
@@ -539,6 +667,7 @@ report() {
     if [ -n "$NOTARY_PROFILE" ]; then
         printf '\n'
         ok "已公证并装订票据，可以正式分发"
+        info "发到 GitHub Release（老用户的应用内更新就看它）：make publish"
         info "首次分发建议实测一次：装完确认安装器的管理员授权、辅助功能授权都正常"
     elif [ "$TARGET" -ge 3 ] && [ -f "$DMG" ]; then
         printf '\n'
@@ -557,6 +686,13 @@ fi
 
 mkdir -p "$DIST"
 
+# publish 只上传现成产物，不走编译链路
+if [ "$STAGE" = "publish" ]; then
+    do_publish
+    ok "用时 ${SECONDS}s"
+    exit 0
+fi
+
 if [ "$TARGET" -eq 0 ]; then
     do_icon
     ok "用时 ${SECONDS}s"
@@ -569,6 +705,9 @@ do_app
 if [ -n "$NOTARY_PROFILE" ]; then
     do_notarize_app
 fi
+
+# 自升级载荷紧跟在装订票据之后压，顺序换了用户升级后会被 Gatekeeper 拦
+do_update_zip
 
 if [ "$TARGET" -ge 2 ]; then
     do_installer

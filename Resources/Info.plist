@@ -13,9 +13,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.5.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -34,7 +34,14 @@
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
 
+	<!-- 自升级在目标目录不可写时会用 NSAppleScript 跑「do shell script …
+	     with administrator privileges」提权替换。强化运行时下这条路要有
+	     com.apple.security.automation.apple-events 权限（见 Yesir.entitlements），
+	     这里的说明文字只管授权弹窗上显示什么，两者缺一不可。 -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>更新 Yesir 时，可能需要管理员授权才能替换「应用程序」文件夹里的旧版本。</string>
+
 	<key>NSHumanReadableCopyright</key>
-	<string>本地工具，不联网、不上传任何数据。</string>
+	<string>不上传任何数据，配置只存在本机。</string>
 </dict>
 </plist>

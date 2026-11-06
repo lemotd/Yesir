@@ -29,8 +29,10 @@ final class Preferences {
             Key.autoAllowMaxClicksPerMinute: 20,
             Key.autoAllowRequireFrontmost: false,
             Key.autoAllowPlaySound: true,
+            Key.autoAllowAutoOffMinutes: 0,
 
             Key.keepAwakeEnabled: false,
+            Key.keepAwakeAutoOffMinutes: 0,
 
             Key.keyboardCleaningBlockTrackpad: false,
             Key.keyboardCleaningEscapeCount: 3,
@@ -52,14 +54,19 @@ final class Preferences {
         static let autoAllowMaxClicksPerMinute = "autoAllow.maxClicksPerMinute"
         static let autoAllowRequireFrontmost = "autoAllow.requireFrontmost"
         static let autoAllowPlaySound = "autoAllow.playSound"
+        static let autoAllowAutoOffMinutes = "autoAllow.autoOffMinutes"
 
         static let keepAwakeEnabled = "keepAwake.enabled"
+        static let keepAwakeAutoOffMinutes = "keepAwake.autoOffMinutes"
 
         static let keyboardCleaningBlockTrackpad = "keyboardCleaning.blockTrackpad"
         static let keyboardCleaningEscapeCount = "keyboardCleaning.escapeCount"
         static let keyboardCleaningAutoExitMinutes = "keyboardCleaning.autoExitMinutes"
 
         static let launchAtLogin = "app.launchAtLogin"
+
+        static let updateSeenVersion = "update.seenVersion"
+        static let updateLastCheckAt = "update.lastCheckAt"
     }
 
     // MARK: - 自动同意 AI 授权
@@ -113,11 +120,23 @@ final class Preferences {
         set { set(newValue, Key.autoAllowPlaySound) }
     }
 
+    /// 开启后多少分钟自动关闭，0 表示不自动关闭。取值收敛到 `AutoOffTimer.options`。
+    var autoAllowAutoOffMinutes: Int {
+        get { AutoOffTimer.normalized(defaults.integer(forKey: Key.autoAllowAutoOffMinutes)) }
+        set { set(AutoOffTimer.normalized(newValue), Key.autoAllowAutoOffMinutes) }
+    }
+
     // MARK: - 保持亮屏
 
     var keepAwakeEnabled: Bool {
         get { defaults.bool(forKey: Key.keepAwakeEnabled) }
         set { set(newValue, Key.keepAwakeEnabled) }
+    }
+
+    /// 开启后多少分钟自动关闭，0 表示不自动关闭。取值收敛到 `AutoOffTimer.options`。
+    var keepAwakeAutoOffMinutes: Int {
+        get { AutoOffTimer.normalized(defaults.integer(forKey: Key.keepAwakeAutoOffMinutes)) }
+        set { set(AutoOffTimer.normalized(newValue), Key.keepAwakeAutoOffMinutes) }
     }
 
     // MARK: - 清洁键盘
@@ -144,6 +163,20 @@ final class Preferences {
     var launchAtLogin: Bool {
         get { defaults.bool(forKey: Key.launchAtLogin) }
         set { set(newValue, Key.launchAtLogin) }
+    }
+
+    // MARK: - 软件更新
+
+    /// 用户已经在「关于」页看见过的新版本号。看过红点就灭掉，等下一个版本再亮。
+    var updateSeenVersion: String? {
+        get { defaults.string(forKey: Key.updateSeenVersion) }
+        set { set(newValue ?? "", Key.updateSeenVersion) }
+    }
+
+    /// 上次检查更新的时间。只用来决定「这次该不该真的发请求」，不上报任何地方。
+    var updateLastCheckAt: Date? {
+        get { defaults.object(forKey: Key.updateLastCheckAt) as? Date }
+        set { set(newValue ?? Date.distantPast, Key.updateLastCheckAt) }
     }
 
     // MARK: - Helper

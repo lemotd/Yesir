@@ -3,7 +3,7 @@ import AppKit
 import IOKit
 import IOKit.pwr_mgt
 
-/// 保持亮屏。只有一个开关，开了下面三层一起生效：
+/// 保持亮屏。一个开关，开了下面三层一起生效（唯一的可调项是倒计时自动关闭）：
 ///
 /// 1. `IOPMAssertion` 阻止显示器空闲睡眠（等价于 `caffeinate -d`）。
 /// 2. `IOPMAssertion` 阻止系统空闲待机（等价于 `caffeinate -i`）。
@@ -45,6 +45,14 @@ final class KeepAwakeService {
         }
     }
 
+    /// 倒计时自动关闭。
+    ///
+    /// 只在 `setEnabled` / `restoreFromPreferences` 这两条"用户意图"路径上起停：
+    /// 唤醒后重建断言走的是 `stop` + `start`，那不是关功能，倒计时不能跟着被重置。
+    private lazy var autoOff = AutoOffTimer { [weak self] in
+        self?.autoOffDidExpire()
+    }
+
     private init() {
         // 睡眠/唤醒后 assertion 可能被系统回收，唤醒时重建一次。
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -65,13 +73,55 @@ final class KeepAwakeService {
         Preferences.shared.keepAwakeEnabled = enabled
         if enabled {
             start()
+            beginAutoOff()
         } else {
+            autoOff.cancel()
             stop()
         }
     }
 
     func toggle() {
         setEnabled(!isActive)
+    }
+
+    // MARK: - 倒计时自动关闭
+
+    /// 剩余秒数，没在计时时返回 nil。
+    var autoOffRemaining: TimeInterval? { autoOff.remaining }
+
+    /// 改倒计时档位。功能正在开着就按新档位从现在重新计时 —— 比接着原来的起点算更可预期。
+    /// 值没变就什么都不做，免得关一次设置窗口就把正在跑的倒计时重置掉。
+    func setAutoOffMinutes(_ minutes: Int) {
+        let target = AutoOffTimer.normalized(minutes)
+        guard target != Preferences.shared.keepAwakeAutoOffMinutes else { return }
+        Preferences.shared.keepAwakeAutoOffMinutes = target
+        guard isActive else { return }
+        autoOff.start(minutes: target)
+        if target > 0 {
+            ActivityLog.shared.log(
+                "保持亮屏将在 \(AutoOffTimer.title(forMinutes: target))后自动关闭", level: .info
+            )
+        } else {
+            ActivityLog.shared.log("保持亮屏已取消倒计时", level: .info)
+        }
+    }
+
+    /// 按当前配置（重新）开始计时。
+    private func beginAutoOff(announce: Bool = true) {
+        let minutes = Preferences.shared.keepAwakeAutoOffMinutes
+        autoOff.start(minutes: minutes)
+        guard announce, minutes > 0 else { return }
+        ActivityLog.shared.log(
+            "保持亮屏将在 \(AutoOffTimer.title(forMinutes: minutes))后自动关闭", level: .info
+        )
+    }
+
+    /// 倒计时到点 = 用户自己把开关关掉，配置也跟着写回 false，下次启动不会又开起来。
+    private func autoOffDidExpire() {
+        guard isActive else { return }
+        Preferences.shared.keepAwakeEnabled = false
+        stop(silent: true)
+        ActivityLog.shared.log("保持亮屏倒计时结束，已自动关闭", level: .action)
     }
 
     // MARK: - 内部
@@ -179,8 +229,9 @@ final class KeepAwakeService {
 
     /// 恢复上次的开关状态（启动时调用）。
     func restoreFromPreferences() {
-        if Preferences.shared.keepAwakeEnabled {
-            start()
-        }
+        guard Preferences.shared.keepAwakeEnabled else { return }
+        start()
+        // 倒计时是本次开启期间的事，重启后从头算一遍，不去续上次那个截止点
+        beginAutoOff()
     }
 }

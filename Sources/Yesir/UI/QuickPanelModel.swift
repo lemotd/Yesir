@@ -2,6 +2,30 @@ import AppKit
 import Combine
 import ServiceManagement
 
+/// 两条倒计时条的展开比例（0…1）。
+///
+/// 由 StatusBarController 跟着屏幕刷新逐帧写入，SwiftUI 这边不做动画：popover 的
+/// 窗口高度只能由 AppKit 动画，两边各跑一段动画的话每帧都对不齐，看着就是内容区
+/// 在抖。现在内容高度和窗口高度都由这个比例算出来，不可能错位。
+///
+/// 为什么不并进 QuickPanelModel：这两个值每帧都变，而 model 一变整个面板的 body
+/// 都要重算（五个原生开关、一排按钮…），实测每帧同步耗时 14–23ms，帧率被压到
+/// 30fps。单独拎出来之后，每帧只有倒计时条这一小块在重算。
+final class AutoOffBarState: ObservableObject {
+    @Published var autoAllowFraction: CGFloat = 0
+    @Published var keepAwakeFraction: CGFloat = 0
+
+    /// 「最近动作」的展开比例，和倒计时条共用同一套逐帧动画。
+    @Published var logFraction: CGFloat = 0
+
+    /// 「最近动作」完全展开时占的高度，只在动画期间有值。
+    ///
+    /// 这一段的高度取决于有多少条记录，不是常数，所以动画开始前由
+    /// StatusBarController 量一次、钉住；动画结束后清零，回到按内容自然撑开 ——
+    /// 这样展开期间新来的日志照样能把面板顶高。
+    @Published var logHeight: CGFloat = 0
+}
+
 /// 快捷面板的数据源。
 ///
 /// 状态不做副本，全部实时从各服务读取，只负责在下面两种时机触发重绘：
@@ -14,8 +38,13 @@ final class QuickPanelModel: ObservableObject {
     var onQuit: (() -> Void)?
     var onRequestClose: (() -> Void)?
 
+
+
     /// 底部"最近动作"是否展开。
     @Published var showsLog = false
+
+    /// 两条倒计时条的展开比例，单独一个对象装着（原因见 `AutoOffBarState`）。
+    let bars = AutoOffBarState()
 
     private let autoAllow = AutoAllowService.shared
     private let keepAwake = KeepAwakeService.shared
@@ -29,7 +58,8 @@ final class QuickPanelModel: ObservableObject {
                      KeepAwakeService.didChangeState,
                      KeyboardCleaningService.didChangeState,
                      Preferences.didChange,
-                     ActivityLog.didAppend] {
+                     ActivityLog.didAppend,
+                     UpdateService.didChangeState] {
             let token = NotificationCenter.default.addObserver(
                 forName: name, object: nil, queue: .main
             ) { [weak self] _ in
@@ -76,17 +106,45 @@ final class QuickPanelModel: ObservableObject {
     var autoAllowOn: Bool { autoAllow.isActive }
 
     /// 副标题只讲"这个开关是干什么的"，开没开由右侧开关和图标表达，不随状态改写。
-    let autoAllowSubtitle = "自动点击 allow 按钮"
+    /// 唯一的例外是倒计时：那是个会自己走到头的状态，必须让用户看见还剩多久。
+    var autoAllowSubtitle: String {
+        countdownText(autoAllow.autoOffRemaining) ?? "自动点击 allow 按钮"
+    }
 
     func toggleAutoAllow() { autoAllow.toggle() }
+
+    var autoAllowAutoOffMinutes: Int { Preferences.shared.autoAllowAutoOffMinutes }
+
+    func setAutoAllowAutoOff(_ minutes: Int) {
+        autoAllow.setAutoOffMinutes(minutes)
+        objectWillChange.send()
+    }
 
     // MARK: - 保持亮屏
 
     var keepAwakeOn: Bool { keepAwake.isActive }
 
-    let keepAwakeSubtitle = "不息屏、不待机、不进屏保"
+    var keepAwakeSubtitle: String {
+        countdownText(keepAwake.autoOffRemaining) ?? "不息屏、不待机、不进屏保"
+    }
 
     func toggleKeepAwake() { keepAwake.toggle() }
+
+    var keepAwakeAutoOffMinutes: Int { Preferences.shared.keepAwakeAutoOffMinutes }
+
+    func setKeepAwakeAutoOff(_ minutes: Int) {
+        keepAwake.setAutoOffMinutes(minutes)
+        objectWillChange.send()
+    }
+
+    // MARK: - 倒计时
+
+    /// 倒计时读数。没在计时就返回 nil，由各功能用自己的常规副标题兜底。
+    /// 读数靠面板打开期间的 1 秒心跳走字，服务层不必为了显示每秒唤醒一次。
+    private func countdownText(_ remaining: TimeInterval?) -> String? {
+        guard let remaining else { return nil }
+        return "\(AutoOffTimer.readableRemaining(remaining)) 后自动关闭"
+    }
 
     // MARK: - 清洁键盘
 
@@ -156,6 +214,12 @@ final class QuickPanelModel: ObservableObject {
         PermissionManager.requestScreenRecording()
         PermissionManager.openScreenRecordingSettings()
     }
+
+    // MARK: - 软件更新
+
+    /// 有新版本且用户还没进「关于」页看过，就在「设置…」上点个红点。
+    /// 面板里不摆更新行：更新不是功能开关，和上面三行不是一类东西。
+    var hasUpdateBadge: Bool { UpdateService.shared.hasUnseenUpdate }
 
     func openSettings() { onOpenSettings?() }
     func quit() { onQuit?() }

@@ -52,7 +52,6 @@ final class SettingsModel: ObservableObject {
         prefs.keyboardCleaningAutoExitMinutes = Int(autoExitMinutes.rounded())
         prefs.keyboardCleaningBlockTrackpad = blockTrackpad
 
-        // 保持亮屏没有可调项，不需要重新应用
         AutoAllowService.shared.reapplyIfActive()
     }
 
@@ -83,6 +82,8 @@ struct SettingsView: View {
 
     @ObservedObject var model: SettingsModel
     var onClose: () -> Void
+
+    @ObservedObject private var updates = UpdateService.shared
 
     @State private var tab: SettingsTab = .autoAllow
     @State private var ruleList: RuleList = .whitelist
@@ -123,7 +124,9 @@ struct SettingsView: View {
                     symbol: item.symbol,
                     // 在「匹配规则」子页时高亮它所属的「自动同意」，
                     // 侧边栏始终指示当前所在的功能，点一下即可返回上一层
-                    isSelected: tab.sidebarOwner == item
+                    isSelected: tab.sidebarOwner == item,
+                    // 有新版本时在「关于」上点个红点，告诉用户该进去看看
+                    showsBadge: item == .about && updates.hasUnseenUpdate
                 ) {
                     tab = item
                 }
@@ -143,7 +146,6 @@ struct SettingsView: View {
                 switch tab {
                 case .autoAllow: scrollable { autoAllowPage }
                 case .rules:     rulesPage.padding(18)
-                case .keepAwake: scrollable { keepAwakePage }
                 case .cleaning:  scrollable { cleaningPage }
                 case .about:     scrollable { aboutPage }
                 }
@@ -204,37 +206,21 @@ struct SettingsView: View {
             }
 
             SettingsCard("生效范围") {
-                RadioRow(
-                    title: "仅白名单应用（推荐）",
-                    subtitle: "只在「匹配规则」页列出的应用里生效",
-                    isSelected: model.restrictToWhitelist
-                ) {
+                RadioRow(title: "仅白名单应用（推荐）", isSelected: model.restrictToWhitelist) {
                     model.restrictToWhitelist = true
                 }
-                RadioRow(
-                    title: "除系统安全窗口外的全部应用",
-                    subtitle: "覆盖面更广，也更容易点到不该点的弹窗",
-                    isSelected: !model.restrictToWhitelist
-                ) {
+                RadioRow(title: "除系统安全窗口外的全部应用", isSelected: !model.restrictToWhitelist) {
                     model.restrictToWhitelist = false
                 }
 
                 CardDivider()
 
-                ToggleRow(
-                    title: "只处理前台应用",
-                    subtitle: "开启后，后台应用弹出的窗口不会被自动确认",
-                    isOn: $model.requireFrontmost
-                )
+                ToggleRow(title: "只处理前台应用", isOn: $model.requireFrontmost)
             }
 
             // 白名单和危险词都在「匹配规则」页，这里给个下钻入口，
             // 顺带说明那一页是从属于本功能的，不是另一个独立功能。
-            DrillDownCard(
-                symbol: SettingsTab.rules.symbol,
-                title: "匹配规则",
-                subtitle: rulesSummary
-            ) {
+            DrillDownCard(symbol: SettingsTab.rules.symbol, title: "匹配规则") {
                 tab = .rules
             }
 
@@ -315,21 +301,6 @@ struct SettingsView: View {
                         .stroke(Color.primary.opacity(0.12), lineWidth: 1)
                 )
                 .frame(maxHeight: .infinity)
-
-            HStack(alignment: .top, spacing: 8) {
-                Text("每行一条，共 \(ruleLineCount) 条")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                if ruleList == .danger {
-                    Footnote(
-                        "这是最后一道防线，删条目会让判断更激进。",
-                        tint: .orange,
-                        symbol: "exclamationmark.triangle.fill"
-                    )
-                    .fixedSize()
-                }
-            }
         }
     }
 
@@ -338,43 +309,6 @@ struct SettingsView: View {
         case .whitelist: return $model.whitelistText
         case .allow:     return $model.allowPhrasesText
         case .danger:    return $model.dangerPhrasesText
-        }
-    }
-
-    private var ruleLineCount: Int {
-        ruleCount(ruleBinding.wrappedValue)
-    }
-
-    /// 「自动同意」页下钻入口上显示的三份名单条数。
-    private var rulesSummary: String {
-        "白名单 \(ruleCount(model.whitelistText)) 条 · 确认文案 \(ruleCount(model.allowPhrasesText)) 条 · 危险词 \(ruleCount(model.dangerPhrasesText)) 条"
-    }
-
-    // MARK: - 保持亮屏
-
-    private var keepAwakePage: some View {
-        Group {
-            PageHeader(title: "保持亮屏")
-
-            SettingsCard("开启后生效的行为") {
-                BulletList(items: [
-                    "屏幕不进入睡眠",
-                    "系统不进入待机",
-                    "压制屏幕保护程序与空闲锁屏"
-                ])
-            }
-
-            SettingsCard("以下情况拦不住") {
-                BulletList(
-                    items: [
-                        "合上笔记本盖子且未外接显示器",
-                        "电量过低触发的强制睡眠",
-                        "企业 MDM 下发的立即锁屏"
-                    ],
-                    symbol: "minus"
-                )
-                Footnote("系统和硬件层的强制行为，任何第三方应用都绕不过。")
-            }
         }
     }
 
@@ -413,11 +347,7 @@ struct SettingsView: View {
             }
 
             SettingsCard("屏蔽范围") {
-                ToggleRow(
-                    title: "同时屏蔽触控板与鼠标",
-                    subtitle: "默认只屏蔽键盘，鼠标保持可用",
-                    isOn: $model.blockTrackpad
-                )
+                ToggleRow(title: "同时屏蔽触控板与鼠标", isOn: $model.blockTrackpad)
                 if model.blockTrackpad {
                     CardDivider()
                     Footnote(
@@ -433,13 +363,13 @@ struct SettingsView: View {
                     "点击遮罩上的「结束清洁模式」按钮",
                     "连按 Esc，次数见上",
                     "再按一次 ⌥⌘K",
-                    "⌘⌥Esc 打开系统强制退出窗口，这个组合永不拦截"
+                    "⌘⌥Esc 打开系统强制退出窗口"
                 ])
                 Footnote("退出 Yesir 或重启电脑也会立刻恢复键盘。")
             }
 
             SettingsCard("拦不住的按键") {
-                Footnote("电源键 / Touch ID、Caps Lock 指示灯、部分机型的固件级亮度键 —— 硬件或固件层直接处理，软件介入不了。")
+                Footnote("电源键 / Touch ID、Caps Lock 指示灯、部分机型的固件级亮度键")
             }
         }
     }
@@ -451,9 +381,9 @@ struct SettingsView: View {
             // 这一页的主角是图标和版本号，不需要再顶一个「关于」标题重复侧边栏
             AppIdentity()
 
-            // 紧跟在图标下面，读作对 Yesir 的说明。
-            // 放到页尾就会挨着 Flix 的外链，「不联网」显得自相矛盾。
-            Footnote(Bundle.main.appCopyright)
+            SettingsCard("软件更新") {
+                UpdateRow(service: updates)
+            }
 
             SettingsCard("我们的其他产品") {
                 ProductPromoRow(
@@ -465,6 +395,12 @@ struct SettingsView: View {
                 )
             }
         }
+        .onAppear {
+            // 人已经看到这一页了，红点的任务就完成了
+            updates.markFoundReleaseSeen()
+            // 顺手查一次，但隔得太近就不打扰 GitHub
+            updates.checkIfStale()
+        }
     }
 }
 
@@ -473,7 +409,6 @@ struct SettingsView: View {
 private enum SettingsTab: String, CaseIterable, Identifiable {
     case autoAllow
     case rules
-    case keepAwake
     case cleaning
     case about
 
@@ -483,7 +418,6 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .autoAllow: return "自动同意"
         case .rules:     return "匹配规则"
-        case .keepAwake: return "保持亮屏"
         case .cleaning:  return "清洁键盘"
         case .about:     return "关于"
         }
@@ -493,7 +427,6 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .autoAllow: return "checkmark.shield"
         case .rules:     return "list.bullet.rectangle"
-        case .keepAwake: return "sun.max"
         case .cleaning:  return "keyboard"
         case .about:     return "info.circle"
         }
@@ -501,17 +434,18 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
 
     /// 侧边栏里露出的项。「匹配规则」只服务于「自动同意」，
     /// 只能从那一页下钻进入，不在侧边栏占位。
+    /// 「保持亮屏」一个可调项都没有，不占设置页，只在快捷面板上开关。
     /// 「关于」不是功能，排在最后。
-    static let sidebarItems: [SettingsTab] = [.autoAllow, .keepAwake, .cleaning, .about]
+    static let sidebarItems: [SettingsTab] = [.autoAllow, .cleaning, .about]
 
     /// 当前页在侧边栏里归属哪一项。子页沿用父项的高亮。
     var sidebarOwner: SettingsTab { self == .rules ? .autoAllow : self }
 
-    /// 「保持亮屏」「关于」没有可调项，纯展示页，底栏不必提示保存时机。
+    /// 「关于」没有可调项，纯展示页，底栏不必提示保存时机。
     var hasEditableSettings: Bool {
         switch self {
-        case .keepAwake, .about: return false
-        default:                 return true
+        case .about: return false
+        default:     return true
         }
     }
 }
@@ -545,18 +479,10 @@ private enum RuleList: String, CaseIterable, Identifiable {
 
 // MARK: - 组件
 
-/// 数一份名单里的有效条目数，忽略空行。
-private func ruleCount(_ text: String) -> Int {
-    text.components(separatedBy: .newlines)
-        .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        .count
-}
-
 /// 通往子页的入口，整块可点，右侧带 chevron。
 private struct DrillDownCard: View {
     let symbol: String
     let title: String
-    let subtitle: String
     let action: () -> Void
 
     @State private var hovering = false
@@ -568,14 +494,9 @@ private struct DrillDownCard: View {
                     .font(.system(size: 14))
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.primary)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
@@ -634,6 +555,100 @@ private struct AppIconImage: View {
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)
         }
+    }
+}
+
+/// 「关于」页的更新入口：左边一句状态，右边一个按钮。
+///
+/// 发现新版本不弹窗，就在这里摆着，外面靠红点把人引进来。更新说明直接显示
+/// GitHub Release 的正文，不另维护一份文案。
+private struct UpdateRow: View {
+
+    @ObservedObject var service: UpdateService
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(service.statusTitle)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.primary)
+                    if let detail = service.statusDetail {
+                        Text(detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(isFailed ? Color.orange : Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 8)
+                action
+            }
+
+            if let notes = releaseNotes {
+                CardDivider()
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("更新说明")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    // 发布说明可能很长。不嵌一层滚动区（嵌了之后鼠标停在里面，
+                    // 外面那层整页滚动就不听使唤了），长了就截断，剩下的去 GitHub 看。
+                    Text(notes)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(10)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("在 GitHub 上看完整说明") { service.openReleasesPage() }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var action: some View {
+        switch service.phase {
+        case .checking, .downloading, .verifying, .installing:
+            ProgressView()
+                .controlSize(.small)
+        case .found:
+            Button("立即更新") { service.installFoundRelease() }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+        case .failed:
+            Button("重试") { service.checkNow() }
+                .controlSize(.small)
+        case .idle, .upToDate:
+            Button("检查更新") { service.checkNow() }
+                .controlSize(.small)
+        }
+    }
+
+    private var isFailed: Bool {
+        if case .failed = service.phase { return true }
+        return false
+    }
+
+    private var releaseNotes: String? {
+        guard let release = service.foundRelease, !release.notes.isEmpty else { return nil }
+        return release.notes
+    }
+}
+
+/// 「有东西要你看一眼」的小红点。只表示有未读，不带数字。
+struct BadgeDot: View {
+    var diameter: CGFloat = 7
+
+    var body: some View {
+        Circle()
+            .fill(Color.red)
+            .frame(width: diameter, height: diameter)
+            .overlay(
+                Circle().stroke(Color.white.opacity(0.65), lineWidth: 0.5)
+            )
+            .accessibilityLabel("有新版本")
     }
 }
 
@@ -778,6 +793,7 @@ private struct SidebarRow: View {
     let title: String
     let symbol: String
     let isSelected: Bool
+    var showsBadge = false
     let action: () -> Void
 
     @State private var hovering = false
@@ -791,6 +807,9 @@ private struct SidebarRow: View {
                 Text(title)
                     .font(.system(size: 12.5))
                 Spacer(minLength: 0)
+                if showsBadge {
+                    BadgeDot()
+                }
             }
             .foregroundStyle(isSelected ? Color.white : Color.primary)
             .padding(.horizontal, 8)
@@ -849,7 +868,9 @@ private struct ToggleRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        // 只有标题时左右垂直居中；带说明时改成顶对齐，让开关对着标题那一行，
+        // 而不是被两行文字的中线推下去。
+        HStack(alignment: subtitle == nil ? .center : .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 12.5))
@@ -921,7 +942,8 @@ private struct RadioRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .top, spacing: 8) {
+            // 和 ToggleRow 一致：只有标题时圆点与标题垂直居中，带说明时顶对齐
+            HStack(alignment: subtitle == nil ? .center : .top, spacing: 8) {
                 Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
                     .font(.system(size: 13))
                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
@@ -1070,11 +1092,6 @@ private extension Bundle {
             return "版本 \(short)"
         }
         return "版本 \(short)（构建 \(build)）"
-    }
-
-    var appCopyright: String {
-        (infoDictionary?["NSHumanReadableCopyright"] as? String)
-            ?? "本地工具，不联网、不上传任何数据。"
     }
 
     /// 打好包的 .app 里有 AppIcon.icns；开发时直跑二进制没有，退回系统给的应用图标。

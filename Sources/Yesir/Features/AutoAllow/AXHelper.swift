@@ -8,13 +8,62 @@ import CoreGraphics
 /// 没有超时的话扫描循环会被拖死。
 enum AX {
 
-    /// AX 消息超时（秒）。宁可读不到，也不能卡住扫描。
+    /// AX 读取的消息超时（秒）。宁可读不到，也不能卡住扫描。
     static let messagingTimeout: Float = 0.25
 
+    /// 执行动作（AXPress）的超时，比读取宽得多。
+    ///
+    /// Electron 应用处理一次点击经常要几百毫秒才返回，按读取的尺度掐掉会把
+    /// 已经生效的点击判成失败：日志里报"上次似乎没生效"，冷却过后还会再点一次。
+    static let actionTimeout: Float = 2.0
+
+    /// 把超时装成本进程的全局默认值。幂等，重复调用只实际生效一次。
+    ///
+    /// 必须设在 system-wide 元素上。`AXUIElementSetMessagingTimeout` 的头文件写明
+    /// "Setting the timeout on another accessibility object sets it only for that object"
+    /// —— 设在 app 元素上只管 app 元素自己，从它读出来的窗口、分组、按钮全都回落到
+    /// 全局默认值（数秒级）。而扫描里几乎所有调用都发生在这些子元素上，
+    /// 所以只设 app 元素等于没有超时保护：目标应用卡一下，整轮扫描跟着卡住。
+    @discardableResult
+    static func installGlobalTimeout() -> Bool { globalTimeoutInstalled }
+
+    private static let globalTimeoutInstalled: Bool = {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), messagingTimeout) == .success
+    }()
+
     static func application(pid: pid_t) -> AXUIElement {
+        installGlobalTimeout()
         let element = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(element, messagingTimeout)
         return element
+    }
+
+    /// 一次 AX 遍历的止损额度：节点数和墙钟时间，谁先到算谁。
+    ///
+    /// 两道闸挡的是两种不同的情况。节点数挡"树太大"——IDE 的 AX 树上万节点，
+    /// 走到底比扫描间隔还长。时间挡"树不回话"——目标进程忙起来时每个调用都要
+    /// 耗到超时才返回，几百个节点就够把一轮拖到分钟级，而编排层靠 in-flight
+    /// 标志防重入，一轮不回来后面每一轮都被跳过，功能就这么悄悄死掉。
+    struct ScanBudget {
+        var nodes: Int
+        let deadline: CFAbsoluteTime
+        private(set) var timedOut = false
+
+        var exhausted: Bool { nodes <= 0 || timedOut }
+
+        /// 消耗一个节点，返回是否还能继续往下走。
+        mutating func consume() -> Bool {
+            guard !exhausted else { return false }
+            nodes -= 1
+            // 每 8 个节点看一次表。单次 AX 调用最长 0.25 秒，所以最坏情况下
+            // 超出截止时间约 2 秒就会停——比每个节点都取一次时间便宜，
+            // 又不至于像 64 个节点看一次那样最坏能超出十几秒。
+            if nodes & 0x7 == 0, CFAbsoluteTimeGetCurrent() > deadline {
+                timedOut = true
+                return false
+            }
+            return true
+        }
     }
 
     static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
@@ -118,7 +167,9 @@ enum AX {
     /// 触发按钮的 AXPress。相比合成鼠标点击，这不会移动光标、不受窗口遮挡影响。
     @discardableResult
     static func press(_ element: AXUIElement) -> Bool {
-        AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+        // 这一下只做一次，等得起；超时按动作的尺度给，别和读取共用 0.25 秒
+        AXUIElementSetMessagingTimeout(element, actionTimeout)
+        return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
     }
 
     /// 元素上所有能读到的文字，用于危险词扫描。

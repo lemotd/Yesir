@@ -31,9 +31,22 @@ enum TerminalPromptEngine {
     /// 提示必须出现在末尾这么多行内，避免匹配到历史回滚里的旧提示。
     private static let tailLines = 24
 
-    static func scan(app: NSRunningApplication, rules: RuleSet) -> [AllowCandidate] {
+    /// 单次扫描的墙钟上限（秒）。
+    ///
+    /// 和 AX 按钮引擎同一个道理：节点预算挡不住"目标进程不回话"，而编排层靠
+    /// in-flight 标志防重入，一轮不返回后面每一轮都会被跳过。终端的 AX 树很小，
+    /// 正常几十毫秒就读完，1 秒已经是很宽的余量。
+    static let scanTimeLimit: CFAbsoluteTime = 1.0
+
+    /// - Parameter deadline: 这一轮必须返回的时刻。传 nil 用 `scanTimeLimit` 现算一个。
+    static func scan(
+        app: NSRunningApplication,
+        rules: RuleSet,
+        deadline: CFAbsoluteTime? = nil
+    ) -> [AllowCandidate] {
         let pid = app.processIdentifier
         guard pid > 0 else { return [] }
+        let deadline = deadline ?? (CFAbsoluteTimeGetCurrent() + scanTimeLimit)
 
         // 按键只能发给前台应用，其他情况不介入
         guard app.isActive else { return [] }
@@ -42,7 +55,7 @@ enum TerminalPromptEngine {
         guard let focused = AX.attribute(appElement, kAXFocusedWindowAttribute as String) as AXUIElement?
                 ?? AX.windows(appElement).first else { return [] }
 
-        guard let text = terminalText(in: focused) else { return [] }
+        guard let text = terminalText(in: focused, deadline: deadline) else { return [] }
         let tail = String(text.suffix(tailLength))
         let lines = tail.components(separatedBy: .newlines)
         let recent = lines.suffix(tailLines).map { $0 }
@@ -154,9 +167,9 @@ enum TerminalPromptEngine {
 
     // MARK: - 读取终端文本
 
-    private static func terminalText(in window: AXUIElement) -> String? {
+    private static func terminalText(in window: AXUIElement, deadline: CFAbsoluteTime) -> String? {
         var found: String?
-        var budget = 260
+        var budget = AX.ScanBudget(nodes: 260, deadline: deadline)
         findTextArea(window, depth: 0, budget: &budget, result: &found)
         return found
     }
@@ -164,11 +177,10 @@ enum TerminalPromptEngine {
     private static func findTextArea(
         _ element: AXUIElement,
         depth: Int,
-        budget: inout Int,
+        budget: inout AX.ScanBudget,
         result: inout String?
     ) {
-        guard budget > 0, depth <= 14, result == nil else { return }
-        budget -= 1
+        guard depth <= 14, result == nil, budget.consume() else { return }
 
         let role = AX.role(element)
         if role == "AXTextArea" || role == "AXTextField" {
@@ -180,7 +192,7 @@ enum TerminalPromptEngine {
 
         for child in AX.children(element) {
             findTextArea(child, depth: depth + 1, budget: &budget, result: &result)
-            if result != nil { return }
+            if result != nil || budget.exhausted { return }
         }
     }
 
